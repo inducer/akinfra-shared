@@ -361,7 +361,7 @@ def deploy_opentelemetry_collector():
     config = host.data.otelcol_config
     assert isinstance(config, OtelcolConfig)
 
-    version = "0.161.0"
+    version = "0.163.0"
     deb_version = parse_debian_version(version)
 
     from base64 import b64encode
