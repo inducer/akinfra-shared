@@ -17,6 +17,21 @@ receivers:
         mute_process_all_errors: true
       system:
 
+{% for check in config.web_page_checks %}
+  # Keep one page per receiver: the success transform uses per-resource scratch state.
+  http_check/{{ check.identifier | safe }}:
+    collection_interval: {{ check.collection_interval | tojson }}
+    metrics:
+      # Used internally to derive the combined 0/1 result, then filtered out.
+      httpcheck.validation.passed:
+        enabled: true
+    targets:
+      - endpoint: {{ check.url | replace("$", "$$") | tojson }}
+        method: GET
+        timeout: {{ check.timeout | tojson }}
+        validations:
+          - contains: {{ check.expected_text | replace("$", "$$") | tojson }}
+{% endfor %}
 exporters:
   otlp_http/openobserve:
     endpoint: https://observe.tiker.net/api/default
@@ -27,6 +42,52 @@ exporters:
     verbosity: normal
 
 processors:
+{% if config.web_page_checks %}
+  transform/web_page_success:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - set(resource.attributes["__web_page_body_ok"], false)
+          - set(resource.attributes["__web_page_status_ok"], false)
+      # Finish scanning all metrics before deriving the combined result.
+      - context: datapoint
+        statements:
+          - >-
+            set(resource.attributes["__web_page_body_ok"], true)
+            where metric.name == "httpcheck.validation.passed"
+              and datapoint.attributes["validation.type"] == "contains"
+              and datapoint.value_int > 0
+          - >-
+            set(resource.attributes["__web_page_status_ok"], true)
+            where metric.name == "httpcheck.status"
+              and datapoint.value_int == 1
+              and (datapoint.attributes["http.status_class"] == "2xx"
+                or datapoint.attributes["http.status_class"] == "3xx")
+      - context: metric
+        statements:
+          # Duration is emitted even for connection errors and empty responses.
+          - >-
+            copy_metric(name="httpcheck.success", unit="1",
+              description="1 if HTTP status is 200-399 and the response contains the expected text; otherwise 0")
+            where metric.name == "httpcheck.duration"
+      - context: datapoint
+        statements:
+          - set(datapoint.value_int, 0) where metric.name == "httpcheck.success"
+          - >-
+            set(datapoint.value_int, 1)
+            where metric.name == "httpcheck.success"
+              and resource.attributes["__web_page_body_ok"] == true
+              and resource.attributes["__web_page_status_ok"] == true
+      - context: resource
+        statements:
+          - delete_key(resource.attributes, "__web_page_body_ok")
+          - delete_key(resource.attributes, "__web_page_status_ok")
+  filter/web_page_success:
+    error_mode: propagate
+    metric_conditions:
+      - 'metric.name != "httpcheck.success"'
+{% endif %}
   resource_detection/system:
     detectors: [system]
     override: false
@@ -50,6 +111,16 @@ service:
       processors: [resource_detection/system]
       exporters: [otlp_http/openobserve]
 
+{% if config.web_page_checks %}
+    metrics/web_pages:
+      receivers:
+{% for check in config.web_page_checks %}
+        - http_check/{{ check.identifier | safe }}
+{% endfor %}
+      # Transform before any batching or merging of receivers/resources.
+      processors: [transform/web_page_success, filter/web_page_success, resource_detection/system]
+      exporters: [otlp_http/openobserve]
+{% endif %}
     metrics:
       receivers: [host_metrics]
       # exporters: [otlp_http/openobserve,debug/metrics]

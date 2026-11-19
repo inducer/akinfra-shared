@@ -349,9 +349,45 @@ def deploy_unattended_upgrades():
 
 
 @dataclass(frozen=True, kw_only=True)
+class OtelcolWebPageCheck:
+    """Check the final HTTP response for a 200-399 status and a literal substring.
+
+    The identifier names the receiver and must be unique within an OtelcolConfig.
+    """
+
+    identifier: str
+    url: str
+    expected_text: str
+    collection_interval: str = "60s"
+    timeout: str = "10s"
+
+    def __post_init__(self):
+        from re import fullmatch
+        from urllib.parse import urlsplit
+
+        if not fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", self.identifier):
+            raise ValueError(
+                "web page check identifier must start with an ASCII letter or digit "
+                "and contain only ASCII letters, digits, underscores, dots, or hyphens")
+        parsed_url = urlsplit(self.url)
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+            raise ValueError("web page check URL must be an absolute HTTP(S) URL")
+        if not self.expected_text:
+            raise ValueError("web page check expected_text must not be empty")
+
+
+@dataclass(frozen=True, kw_only=True)
 class OtelcolConfig:
     token_id: str
     stream_name: str
+    web_page_checks: list[OtelcolWebPageCheck] = field(default_factory=list)
+
+    def __post_init__(self):
+        identifiers: set[str] = set()
+        for check in self.web_page_checks:
+            if check.identifier in identifiers:
+                raise ValueError(f"duplicate web page check identifier: {check.identifier!r}")
+            identifiers.add(check.identifier)
 
 
 @deploy("Deploy OpenTelemetry Collector")
