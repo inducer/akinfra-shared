@@ -217,6 +217,7 @@ def install_default_packages():
                 "micro", "vim-nox", "zsh",
                 "systemd-coredump", "mdadm",
                 "pipx", "cronie", "extrepo",
+                "aptitude", "tmux",
             ],
             update=True,
             present=True,
